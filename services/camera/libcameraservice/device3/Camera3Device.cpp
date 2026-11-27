@@ -2634,6 +2634,10 @@ status_t Camera3Device::configureStreamsLocked(int operatingMode,
     }
 
 #ifdef CAMERA_PACKAGE_NAME
+    // Keep the HAL-only client tag out of the request thread's session baseline.
+    // Requests do not carry this tag, so tracking it would cause a reconfiguration
+    // whenever the request thread sees it disappear.
+    CameraMetadata halSessionParams(sessionParams);
     sp<VendorTagDescriptor> vTags;
     sp<VendorTagDescriptorCache> vCache = VendorTagDescriptorCache::getGlobalVendorTagCache();
     if (vCache.get()) {
@@ -2646,12 +2650,14 @@ status_t Camera3Device::configureStreamsLocked(int operatingMode,
             ALOGE("%s: Unable to get %s tag", __FUNCTION__, CAMERA_PACKAGE_NAME);
         } else {
             std::string pkgName = CameraService::getCurrPackageName();
-            status_t res = const_cast<CameraMetadata&>(sessionParams).update(tag, String8(pkgName.c_str()));
+            status_t res = halSessionParams.update(tag, String8(pkgName.c_str()));
             if (res) {
                 ALOGE("%s: metadata update failed, res = %d", __FUNCTION__, res);
             }
         }
     }
+#else
+    const CameraMetadata& halSessionParams = sessionParams;
 #endif
 
     bool isConstrainedHighSpeed =
@@ -2805,9 +2811,9 @@ status_t Camera3Device::configureStreamsLocked(int operatingMode,
     // is not enabled but the HAL supports session specific hal buffer manager).
 
     int64_t logId = mCameraServiceProxyWrapper->getCurrentLogIdForCamera(mId);
-    const camera_metadata_t *sessionBuffer = sessionParams.getAndLock();
+    const camera_metadata_t *sessionBuffer = halSessionParams.getAndLock();
     res = mInterface->configureStreams(sessionBuffer, &config, bufferSizes, logId);
-    sessionParams.unlock(sessionBuffer);
+    halSessionParams.unlock(sessionBuffer);
 
     if (res == BAD_VALUE) {
         // HAL rejected this set of streams as unsupported, clean up config
