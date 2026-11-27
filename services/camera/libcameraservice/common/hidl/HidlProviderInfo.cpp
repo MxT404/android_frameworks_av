@@ -30,6 +30,10 @@
 
 #include <android/hardware/camera/device/3.7/ICameraDevice.h>
 
+#ifdef USE_CAMERA_PROVIDER_EXTENSION
+#include "CameraProviderExtension.h"
+#endif
+
 namespace {
 const bool kEnableLazyHal(property_get_bool("ro.camera.enableLazyHal", false));
 } // anonymous namespace
@@ -716,6 +720,18 @@ HidlProviderInfo::HidlDeviceInfo3::HidlDeviceInfo3(
                     "ANDROID_FLASH_INFO_STRENGTH_MAXIMUM_LEVEL tags: %s (%d)", __FUNCTION__,
                     strerror(-res), res);
         }
+#ifdef USE_CAMERA_PROVIDER_EXTENSION
+        if (supportsTorchStrengthControlExt(mId)) {
+            CameraMetadata characteristics(mCameraCharacteristics);
+            const int32_t stockLevel = getTorchMaxStrengthLevelExt();
+            if (characteristics.update(ANDROID_FLASH_INFO_STRENGTH_DEFAULT_LEVEL,
+                        &stockLevel, 1) == OK &&
+                    characteristics.update(ANDROID_FLASH_INFO_STRENGTH_MAXIMUM_LEVEL,
+                        &stockLevel, 1) == OK) {
+                mCameraCharacteristics = std::move(characteristics);
+            }
+        }
+#endif
     } else {
         mHasFlashUnit = false;
     }
@@ -836,17 +852,57 @@ HidlProviderInfo::HidlDeviceInfo3::HidlDeviceInfo3(
 status_t HidlProviderInfo::HidlDeviceInfo3::setTorchMode(bool enabled) {
     using hardware::camera::common::V1_0::TorchMode;
     const sp<hardware::camera::device::V3_2::ICameraDevice> interface = startDeviceInterface();
-    Status s = interface->setTorchMode(enabled ? TorchMode::ON : TorchMode::OFF);
-    return mapToStatusT(s);
+    if (interface == nullptr) {
+        return DEAD_OBJECT;
+    }
+    const auto result = interface->setTorchMode(enabled ? TorchMode::ON : TorchMode::OFF);
+    if (!result.isOk()) {
+        return DEAD_OBJECT;
+    }
+    const status_t status = mapToStatusT(result);
+#ifdef USE_CAMERA_PROVIDER_EXTENSION
+    if (status == OK && !enabled) {
+        mTorchStrengthLevel = 0;
+    }
+#endif
+    return status;
 }
 
 status_t HidlProviderInfo::HidlDeviceInfo3::turnOnTorchWithStrengthLevel(
-        int32_t /*torchStrengthLevel*/) {
+        [[maybe_unused]] int32_t torchStrengthLevel) {
+#ifdef USE_CAMERA_PROVIDER_EXTENSION
+    if (mTorchMaximumStrengthLevel > 1 && supportsTorchStrengthControlExt(mId)) {
+        if (torchStrengthLevel < 1 || torchStrengthLevel > mTorchMaximumStrengthLevel) {
+            return BAD_VALUE;
+        }
+        const status_t status = setTorchMode(true);
+        if (status != OK) {
+            return status;
+        }
+        const status_t strengthStatus = setTorchStrengthLevelExt(torchStrengthLevel);
+        if (strengthStatus != OK) {
+            setTorchMode(false);
+            return strengthStatus;
+        }
+        mTorchStrengthLevel = torchStrengthLevel;
+        return OK;
+    }
+#endif
     ALOGE("%s HIDL does not support turning on torch with variable strength", __FUNCTION__);
     return INVALID_OPERATION;
 }
 
-status_t HidlProviderInfo::HidlDeviceInfo3::getTorchStrengthLevel(int32_t * /*torchStrength*/) {
+status_t HidlProviderInfo::HidlDeviceInfo3::getTorchStrengthLevel(
+        [[maybe_unused]] int32_t* torchStrength) {
+#ifdef USE_CAMERA_PROVIDER_EXTENSION
+    if (torchStrength == nullptr) {
+        return BAD_VALUE;
+    }
+    if (mTorchMaximumStrengthLevel > 1 && supportsTorchStrengthControlExt(mId)) {
+        *torchStrength = mTorchStrengthLevel == 0 ? mTorchDefaultStrengthLevel : mTorchStrengthLevel;
+        return OK;
+    }
+#endif
     ALOGE("%s HIDL does not support variable torch strength level", __FUNCTION__);
     return INVALID_OPERATION;
 }
